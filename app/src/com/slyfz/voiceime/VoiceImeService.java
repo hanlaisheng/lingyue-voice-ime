@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.media.MediaRecorder;
 import android.os.Handler;
@@ -28,10 +29,12 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 灵月语音输入法 0.4.0：蓝色二次元主题，语音优先 + 拼音/英文/符号/表情/剪贴板。 */
+/** 灵月语音输入法 0.5.0：蓝色二次元主题，语音优先 + 拼音/英文/符号/表情/剪贴板。 */
 public class VoiceImeService extends InputMethodService {
     enum Mode { VOICE, PINYIN, EN, SYMBOL, EMOJI, CLIP, NUM }
     private Mode mode = Mode.VOICE;
+    private Mode prevTextMode = Mode.PINYIN; // 符号/表情/剪贴板返回目标
+    private final Runnable[] delRepeat = new Runnable[1];
     private TextView status;
     private Button mic, enterBtn, previewToggle;
     private LinearLayout content, candBar, tabBar, opsBar;
@@ -135,11 +138,11 @@ public class VoiceImeService extends InputMethodService {
         for (String[] t : tabs) {
             Mode m = Mode.valueOf(t[1]);
             Button b = new Button(this);
-            b.setText(t[0]); b.setTextSize(14); b.setAllCaps(false);
+            b.setText(t[0]); b.setTextSize(13); b.setAllCaps(false);
             b.setPadding(0, 0, 0, 0);
             b.setTag(m);
             b.setOnClickListener(v -> setMode(m));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(32), 1);
             p.setMargins(dp(2), dp(4), dp(2), dp(2));
             tabBar.addView(b, p);
         }
@@ -167,9 +170,7 @@ public class VoiceImeService extends InputMethodService {
         ops.addView(switchBtn, weight(1));
         Button space = opBtn("空格", v -> spaceKey());
         ops.addView(space, weight(3));
-        Button del = opBtn("⌫", v -> delete());
-        del.setOnLongClickListener(v -> { deleteRepeat(); return true; });
-        ops.addView(del, weight(1.4f));
+        ops.addView(makeDeleteBtn(), weight(1.4f));
         enterBtn = opBtn("回车", v -> enter());
         enterBtn.setBackground(gradient(cAccent, cAccent2, 12));
         enterBtn.setTextColor(Color.WHITE);
@@ -197,6 +198,8 @@ public class VoiceImeService extends InputMethodService {
 
     private void setMode(Mode m) {
         if (isPassword() && m == Mode.VOICE) m = Mode.EN;
+        if (mode == Mode.PINYIN || mode == Mode.EN || mode == Mode.VOICE)
+            prevTextMode = mode;
         mode = m;
         if (content == null) return;
         for (int i = 0; i < tabBar.getChildCount(); i++) {
@@ -217,6 +220,25 @@ public class VoiceImeService extends InputMethodService {
             case EMOJI: buildGrid(EMOJIS, 8); break;
             case CLIP: buildClip(); break;
             case NUM: buildGrid(NUMS, 5); break;
+        }
+        if (m == Mode.SYMBOL || m == Mode.EMOJI || m == Mode.CLIP || m == Mode.NUM) {
+            LinearLayout back = new LinearLayout(this);
+            Button bk = keyBtn("← 返回" + (prevTextMode == Mode.VOICE ? "语音"
+                    : prevTextMode == Mode.EN ? "英文" : "拼音"));
+            bk.setOnClickListener(v -> setMode(prevTextMode));
+            back.addView(bk, weight(2));
+            Button del2 = makeDeleteBtn();
+            back.addView(del2, weight(1));
+            Button ent = keyBtn(enterLabel());
+            ent.setBackground(gradient(cAccent, cAccent2, 12));
+            ent.setTextColor(Color.WHITE);
+            ent.setOnClickListener(v -> enter());
+            back.addView(ent, weight(1.4f));
+            content.addView(back);
+        }
+        if (m == Mode.PINYIN && !composing.isEmpty()) {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null && pendingVoice == null) ic.setComposingText(composing, 1);
         }
         updateCandBar();
         adaptToEditor();
@@ -257,6 +279,15 @@ public class VoiceImeService extends InputMethodService {
             row.addView(b, weight(1));
         }
         content.addView(row);
+        LinearLayout quick = new LinearLayout(this);
+        Button toPy = keyBtn("拼 拼音键盘");
+        toPy.setOnClickListener(v -> setMode(Mode.PINYIN));
+        quick.addView(toPy, weight(2));
+        Button toEn = keyBtn("EN 英文");
+        toEn.setOnClickListener(v -> setMode(Mode.EN));
+        quick.addView(toEn, weight(1.4f));
+        quick.addView(makeDeleteBtn(), weight(1));
+        content.addView(quick);
         content.addView(charRow("1234567890"));
     }
 
@@ -286,10 +317,7 @@ public class VoiceImeService extends InputMethodService {
             }
             if (r == 1) row.addView(spacer(), weight(0.5f));
             if (r == 2) {
-                Button del = keyBtn("⌫");
-                del.setOnClickListener(v -> delete());
-                del.setOnLongClickListener(v -> { deleteRepeat(); return true; });
-                row.addView(del, weight(1.4f));
+                row.addView(makeDeleteBtn(), weight(1.4f));
             }
             content.addView(row);
         }
@@ -406,7 +434,10 @@ public class VoiceImeService extends InputMethodService {
         Button b = new Button(this);
         b.setText(t); b.setTextSize(16); b.setAllCaps(false);
         b.setTextColor(cKeyText);
-        b.setBackground(round(cKey, 12));
+        StateListDrawable sd = new StateListDrawable();
+        sd.addState(new int[]{android.R.attr.state_pressed}, round(cAccent2, 12));
+        sd.addState(new int[]{}, round(cKey, 12));
+        b.setBackground(sd);
         b.setElevation(dp(1));
         b.setPadding(0, 0, 0, 0);
         b.setMinWidth(0); b.setMinimumWidth(0);
@@ -460,13 +491,19 @@ public class VoiceImeService extends InputMethodService {
             row.addView(fz, fp);
             if (!composing.isEmpty()) {
                 TextView py = new TextView(this);
-                py.setText(composing);
+                py.setText(PinyinEngine.displaySplit(composing));
                 py.setTextSize(15); py.setTextColor(cAccent);
                 py.setGravity(Gravity.CENTER_VERTICAL);
                 py.setPadding(dp(8), 0, dp(8), 0);
                 row.addView(py);
+                boolean firstCand = true;
                 for (PinyinEngine.Item cand : pinyin.candidateItems(composing)) {
                     Button b = keyBtn(cand.text);
+                    if (firstCand) {
+                        b.setBackground(gradient(cAccent, cAccent2, 12));
+                        b.setTextColor(Color.WHITE);
+                        firstCand = false;
+                    }
                     b.setTextSize(17);
                     b.setPadding(dp(12), 0, dp(12), 0);
                     b.setOnClickListener(v -> pickCandidate(cand));
@@ -648,9 +685,65 @@ public class VoiceImeService extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) ic.deleteSurroundingText(1, 0);
     }
-    private void deleteRepeat() {
+    /** 删除键：点按删一字，长按加速连删（久按删词），左滑删词。学 FlorisBoard/HeliBoard。 */
+    private Button makeDeleteBtn() {
+        Button del = keyBtn("⌫");
+        del.setTextSize(18);
+        final float[] downX = new float[1];
+        final long[] downT = new long[1];
+        final boolean[] swiped = new boolean[1];
+        del.setOnTouchListener((v, e) -> {
+            switch (e.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX[0] = e.getX(); downT[0] = System.currentTimeMillis();
+                    swiped[0] = false;
+                    delete();
+                    delRepeat[0] = new Runnable() {
+                        int count = 0;
+                        @Override public void run() {
+                            count++;
+                            if (count > 18) deleteWord(); else delete();
+                            ui.postDelayed(this, count > 8 ? 45 : 70);
+                        }
+                    };
+                    ui.postDelayed(delRepeat[0], 380);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (!swiped[0] && downX[0] - e.getX() > dp(36)) {
+                        swiped[0] = true;
+                        if (delRepeat[0] != null) ui.removeCallbacks(delRepeat[0]);
+                        deleteWord();
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (delRepeat[0] != null) ui.removeCallbacks(delRepeat[0]);
+                    return true;
+            }
+            return false;
+        });
+        return del;
+    }
+    /** 删一个词：拼音组合中先清组合，否则删光标前连续汉字/字母串（上限 12）。 */
+    private void deleteWord() {
+        if (mode == Mode.PINYIN && !composing.isEmpty()) {
+            composing = "";
+            InputConnection ic0 = getCurrentInputConnection();
+            if (ic0 != null) ic0.finishComposingText();
+            updateCandBar();
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.deleteSurroundingText(10, 0);
+        if (ic == null) return;
+        CharSequence before = ic.getTextBeforeCursor(24, 0);
+        if (before == null || before.length() == 0) { delete(); return; }
+        int n = 0;
+        for (int i = before.length() - 1; i >= 0 && n < 12; i--) {
+            char c = before.charAt(i);
+            if (Character.isLetterOrDigit(c) || c > 0x2E7F) n++;
+            else break;
+        }
+        ic.deleteSurroundingText(Math.max(1, n), 0);
     }
     private void enter() {
         if (pendingVoice != null) { commit(pendingVoice); pendingVoice = null; updateCandBar(); return; }

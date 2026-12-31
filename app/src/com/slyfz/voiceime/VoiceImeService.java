@@ -35,6 +35,7 @@ public class VoiceImeService extends InputMethodService {
     private Mode mode = Mode.VOICE;
     private Mode prevTextMode = Mode.PINYIN; // 符号/表情/剪贴板返回目标
     private final Runnable[] delRepeat = new Runnable[1];
+    private boolean candExpanded;
     private TextView status;
     private Button mic, enterBtn, previewToggle;
     private LinearLayout content, candBar, tabBar, opsBar;
@@ -210,8 +211,7 @@ public class VoiceImeService extends InputMethodService {
         }
         content.removeAllViews();
         mic = null;
-        if (opsBar != null) opsBar.setVisibility(
-                (m == Mode.PINYIN || m == Mode.EN) ? View.GONE : View.VISIBLE);
+        if (opsBar != null) opsBar.setVisibility(View.GONE);
         switch (m) {
             case VOICE: buildVoice(); break;
             case PINYIN: buildPinyin(); break;
@@ -287,12 +287,86 @@ public class VoiceImeService extends InputMethodService {
         toEn.setOnClickListener(v -> setMode(Mode.EN));
         quick.addView(toEn, weight(1.4f));
         quick.addView(makeDeleteBtn(), weight(1));
+        Button vent = keyBtn(enterLabel());
+        vent.setBackground(gradient(cAccent, cAccent2, 12));
+        vent.setTextColor(Color.WHITE);
+        vent.setOnClickListener(v -> enter());
+        quick.addView(vent, weight(1.4f));
         content.addView(quick);
         content.addView(charRow("1234567890"));
     }
 
     /** 标准布局：QWERTY 三行（第二行缩进，第三行左⇧右⌫）+ 底行 符/123/，/空格🎤/中英/回车。 */
-    private void buildPinyin() { buildQwerty(true); }
+    private void buildPinyin() {
+        if (candExpanded && !composing.isEmpty()) { buildCandExpanded(); return; }
+        candExpanded = false;
+        buildQwerty(true);
+    }
+    /** 展开候选（参考主流输入法）：左拼音分段，中候选网格滚动，右返回/删除/重输。 */
+    private void buildCandExpanded() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.HORIZONTAL);
+        // 左：拼音分段
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        String clean = composing.replace("'", "");
+        java.util.List<String> syl = PinyinEngine.splitSyllables(clean);
+        if (syl == null) { syl = new ArrayList<>(); syl.add(clean); }
+        for (String seg : syl) {
+            TextView t = new TextView(this);
+            t.setText(seg); t.setTextSize(14); t.setTextColor(cMuted);
+            t.setGravity(Gravity.CENTER);
+            t.setBackground(round(cKey, 10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(52), 0, 1);
+            lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+            left.addView(t, lp);
+        }
+        panel.addView(left);
+        // 中：候选网格
+        ScrollView sv = new ScrollView(this);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        List<PinyinEngine.Item> cands = pinyin.candidateItems(clean);
+        for (int i = 0; i < cands.size(); i += 3) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int j = i; j < Math.min(i + 3, cands.size()); j++) {
+                PinyinEngine.Item cand = cands.get(j);
+                Button b = keyBtn(cand.text);
+                b.setTextSize(18);
+                if (j == 0) {
+                    b.setBackground(gradient(cAccent, cAccent2, 12));
+                    b.setTextColor(Color.WHITE);
+                }
+                b.setOnClickListener(v -> { candExpanded = false; pickCandidate(cand); setMode(Mode.PINYIN); });
+                LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(48), 1);
+                bp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                row.addView(b, bp);
+            }
+            grid.addView(row);
+        }
+        sv.addView(grid);
+        panel.addView(sv, new LinearLayout.LayoutParams(0, -1, 1));
+        // 右：返回/删除/重输
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        Button back = keyBtn("返回");
+        back.setOnClickListener(v -> { candExpanded = false; setMode(Mode.PINYIN); });
+        right.addView(back, new LinearLayout.LayoutParams(dp(64), 0, 1));
+        Button del = makeDeleteBtn();
+        right.addView(del, new LinearLayout.LayoutParams(dp(64), 0, 1));
+        Button redo = keyBtn("重输");
+        redo.setOnClickListener(v -> {
+            composing = ""; candExpanded = false;
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.finishComposingText();
+            setMode(Mode.PINYIN);
+        });
+        right.addView(redo, new LinearLayout.LayoutParams(dp(64), 0, 1));
+        panel.addView(right);
+        content.addView(panel, new LinearLayout.LayoutParams(-1, dp(landscape() ? 150 : 220)));
+        status.setText("全部候选 · " + PinyinEngine.displaySplit(clean));
+    }
     private void buildEn() { buildQwerty(false); }
     private void buildQwerty(boolean zh) {
         String[] rows = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
@@ -301,9 +375,23 @@ public class VoiceImeService extends InputMethodService {
             row.setOrientation(LinearLayout.HORIZONTAL);
             if (r == 1) row.addView(spacer(), weight(0.5f));
             if (r == 2) {
-                Button shift = keyBtn(caps ? "⇪" : "⇧");
-                shift.setOnClickListener(v -> { caps = !caps; setMode(mode); });
-                row.addView(shift, weight(1.4f));
+                if (zh) {
+                    Button fenci = keyBtn("分词");
+                    fenci.setTextSize(14);
+                    fenci.setOnClickListener(v -> {
+                        if (!composing.isEmpty() && !composing.endsWith("'")) {
+                            composing += "'";
+                            InputConnection ic = getCurrentInputConnection();
+                            if (ic != null) ic.setComposingText(composing, 1);
+                            updateCandBar();
+                        }
+                    });
+                    row.addView(fenci, weight(1.4f));
+                } else {
+                    Button shift = keyBtn(caps ? "⇪" : "⇧");
+                    shift.setOnClickListener(v -> { caps = !caps; setMode(mode); });
+                    row.addView(shift, weight(1.4f));
+                }
             }
             for (int i = 0; i < rows[r].length(); i++) {
                 String c = rows[r].substring(i, i + 1);
@@ -338,6 +426,9 @@ public class VoiceImeService extends InputMethodService {
         space.setOnClickListener(v -> spaceKey());
         space.setOnLongClickListener(v -> { setMode(Mode.VOICE); return true; });
         bottom.addView(space, weight(3));
+        Button period = keyBtn(zh ? "。" : ".");
+        period.setOnClickListener(v -> commitOrPending(zh ? "。" : "."));
+        bottom.addView(period, weight(1));
         Button lang = keyBtn(zh ? "中/英" : "英/中");
         lang.setOnClickListener(v -> setMode(zh ? Mode.EN : Mode.PINYIN));
         bottom.addView(lang, weight(1.4f));
@@ -371,7 +462,9 @@ public class VoiceImeService extends InputMethodService {
         "😴","🤩","😋","🫡","👌","✌️","🙌","💯"};
 
     private void buildGrid(String[] items, int cols) {
-        ScrollView sv = new ScrollView(this);
+        int rows = (items.length + cols - 1) / cols;
+        int totalH = landscape() ? 132 : 196;
+        int rowH = Math.max(36, totalH / rows);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         for (int i = 0; i < items.length; i += cols) {
@@ -382,12 +475,13 @@ public class VoiceImeService extends InputMethodService {
                 Button b = keyBtn(s);
                 b.setTextSize(17);
                 b.setOnClickListener(v -> commitOrPending(s));
-                row.addView(b, weight(1));
+                LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(rowH), 1);
+                bp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                row.addView(b, bp);
             }
             box.addView(row);
         }
-        sv.addView(box);
-        content.addView(sv, new LinearLayout.LayoutParams(-1, dp(landscape() ? 120 : 176)));
+        content.addView(box);
     }
 
     private void buildClip() {
@@ -414,7 +508,7 @@ public class VoiceImeService extends InputMethodService {
             box.addView(b, p);
         }
         sv.addView(box);
-        content.addView(sv, new LinearLayout.LayoutParams(-1, dp(landscape() ? 120 : 176)));
+        content.addView(sv, new LinearLayout.LayoutParams(-1, dp(landscape() ? 132 : 196)));
         status.setText("当前剪贴板（不记录历史）");
     }
 
@@ -497,7 +591,7 @@ public class VoiceImeService extends InputMethodService {
                 py.setPadding(dp(8), 0, dp(8), 0);
                 row.addView(py);
                 boolean firstCand = true;
-                for (PinyinEngine.Item cand : pinyin.candidateItems(composing)) {
+                for (PinyinEngine.Item cand : pinyin.candidateItems(composing.replace("'", ""))) {
                     Button b = keyBtn(cand.text);
                     if (firstCand) {
                         b.setBackground(gradient(cAccent, cAccent2, 12));
@@ -523,7 +617,15 @@ public class VoiceImeService extends InputMethodService {
                 }
             }
             hsv.addView(row);
-            candBar.addView(hsv, new LinearLayout.LayoutParams(-1, -1));
+            candBar.addView(hsv, new LinearLayout.LayoutParams(0, -1, 1));
+            if (!composing.isEmpty()) {
+                Button expand = keyBtn("▼");
+                expand.setTextSize(15);
+                expand.setOnClickListener(v -> { candExpanded = true; setMode(Mode.PINYIN); });
+                LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(dp(48), -1);
+                ep.setMargins(dp(2), dp(2), dp(2), dp(2));
+                candBar.addView(expand, ep);
+            }
             return;
         }
         candBar.setVisibility(View.GONE);
@@ -551,7 +653,7 @@ public class VoiceImeService extends InputMethodService {
     }
     private void spaceKey() {
         if (mode == Mode.PINYIN && !composing.isEmpty()) {
-            List<PinyinEngine.Item> cands = pinyin.candidateItems(composing);
+            List<PinyinEngine.Item> cands = pinyin.candidateItems(composing.replace("'", ""));
             if (!cands.isEmpty()) { pickCandidate(cands.get(0)); return; }
             composing = "";
             InputConnection ic = getCurrentInputConnection();

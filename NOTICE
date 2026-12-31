@@ -1,0 +1,10 @@
+第三方组件声明
+
+- TinyASR（语音识别引擎，含 libtinyasr.so 与中文模型 zh.tzf）
+  来源：https://github.com/dkaraush/tinyasr
+  许可证：Apache License 2.0
+- Silero VAD（语音活动检测模型 silero_vad.onnx）
+  来源：https://github.com/snakers4/silero-vad
+  许可证：MIT License
+- 拼音词库（app/assets/pinyin.txt.gz，约 2.8 万条常用词条）
+  由常用词表整理精简，如涉及原词表权利请联系作者处理。

@@ -1,0 +1,6 @@
+*.keystore
+*.jks
+build/
+*.apk
+app/assets/zh.tzf.gz
+local.properties

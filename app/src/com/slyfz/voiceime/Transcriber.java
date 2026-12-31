@@ -20,6 +20,25 @@ public class Transcriber {
     static final long ZH_SIZE = 49852403L;
     static final long VAD_SIZE = 2204103L;
 
+    // Full APK stores models uncompressed in assets; the engine reads them
+    // straight from the APK by offset, so app data holds no second copy.
+    private String assetRange(String name, long size) {
+        try (android.content.res.AssetFileDescriptor fd = ctx.getAssets().openFd(name)) {
+            if (fd.getLength() != size) return null;
+            return ctx.getApplicationInfo().sourceDir + "@" + fd.getStartOffset() + "+" + size;
+        } catch (Exception e) { return null; }
+    }
+    private boolean bundled() { return assetRange("zh.tzf", ZH_SIZE) != null; }
+    public void cleanupDuplicates() {
+        for (String name : new String[]{"zh.tzf.gz", "zh.tzf.tmp", "silero_vad.onnx.tmp"}) {
+            new File(ctx.getFilesDir(), name).delete();
+        }
+        if (bundled()) {
+            new File(ctx.getFilesDir(), "zh.tzf").delete();
+            new File(ctx.getFilesDir(), "silero_vad.onnx").delete();
+        }
+    }
+
     private File extractAsset(String asset, String outName) throws Exception {
         File out = new File(ctx.getFilesDir(), outName);
         long expect = outName.equals("zh.tzf") ? ZH_SIZE : VAD_SIZE;
@@ -36,23 +55,16 @@ public class Transcriber {
         return out;
     }
 
-    private boolean hasAsset(String name) {
-        try { ctx.getAssets().open(name).close(); return true; }
-        catch (Exception e) { return false; }
-    }
-
     public boolean modelsReady() {
-        File a = new File(ctx.getFilesDir(), "zh.tzf");
-        File b = new File(ctx.getFilesDir(), "silero_vad.onnx");
-        return a.length() == ZH_SIZE && b.length() == VAD_SIZE;
+        if (bundled()) return assetRange("silero_vad.onnx", VAD_SIZE) != null;
+        return new File(ctx.getFilesDir(), "zh.tzf").length() == ZH_SIZE
+            && new File(ctx.getFilesDir(), "silero_vad.onnx").length() == VAD_SIZE;
     }
 
     public void ensureModels() throws Exception {
+        cleanupDuplicates();
         File zh = new File(ctx.getFilesDir(), "zh.tzf");
-        if (zh.length() != ZH_SIZE && hasAsset("zh.tzf.gz")) {
-            extractAsset("zh.tzf.gz", "zh.tzf"); // full APK: bundled model
-        }
-        if (zh.length() != ZH_SIZE) {
+        if (!bundled() && zh.length() != ZH_SIZE) {
             // Slim APK: download model gz with Range resume, then gunzip.
             File gz = downloadResume("https://api.hls.gt.tc/voiceime/zh.tzf.gz",
                     new File(ctx.getFilesDir(), "zh.tzf.gz"), 37248441L);
@@ -66,7 +78,9 @@ public class Transcriber {
             if (!tmp.renameTo(zh)) throw new Exception("model rename failed");
             gz.delete();
         }
-        extractAsset("silero_vad.onnx.gz", "silero_vad.onnx");
+        if (!bundled() && new File(ctx.getFilesDir(), "silero_vad.onnx").length() != VAD_SIZE)
+            extractAsset("silero_vad.onnx.gz", "silero_vad.onnx");
+        cleanupDuplicates();
     }
 
     private File downloadResume(String url, File out, long total) throws Exception {
@@ -89,13 +103,33 @@ public class Transcriber {
         return out;
     }
 
+    /** Strip engine debug lines ([tinyasr] ...) and the stray space after the first character. */
+    static String clean(String out) {
+        StringBuilder kept = new StringBuilder();
+        for (String line : out.split("\n")) {
+            String t = line.trim();
+            if (t.startsWith("[tinyasr]")) continue;
+            if (kept.length() > 0) kept.append('\n');
+            kept.append(t);
+        }
+        String text = kept.toString().trim();
+        // Model sometimes emits "今 天..." / "卡 基米...": drop space after first CJK char.
+        if (text.length() > 2 && text.charAt(1) == ' '
+                && text.charAt(0) >= 0x4E00 && text.charAt(0) <= 0x9FFF) {
+            text = text.charAt(0) + text.substring(2);
+        }
+        return text;
+    }
+
     public String transcribe(File wav) throws Exception {
         ensureModels();
         String bin = ctx.getApplicationInfo().nativeLibraryDir + "/libtinyasr.so";
-        File model = new File(ctx.getFilesDir(), "zh.tzf");
-        File vad = new File(ctx.getFilesDir(), "silero_vad.onnx");
-        ProcessBuilder pb = new ProcessBuilder(bin, model.getAbsolutePath(),
-                vad.getAbsolutePath(), wav.getAbsolutePath(), "zh-Hans", "4");
+        String model = bundled() ? assetRange("zh.tzf", ZH_SIZE)
+                : new File(ctx.getFilesDir(), "zh.tzf").getAbsolutePath();
+        String vad = bundled() ? assetRange("silero_vad.onnx", VAD_SIZE)
+                : new File(ctx.getFilesDir(), "silero_vad.onnx").getAbsolutePath();
+        ProcessBuilder pb = new ProcessBuilder(bin, model, vad,
+                wav.getAbsolutePath(), "zh-Hans", "4");
         pb.redirectErrorStream(true);
         Process p = pb.start();
         StringBuilder sb = new StringBuilder();
@@ -107,6 +141,6 @@ public class Transcriber {
         int code = p.waitFor();
         String out = sb.toString().trim();
         if (code != 0) throw new Exception("tinyasr exit " + code + ": " + out);
-        return out;
+        return clean(out);
     }
 }

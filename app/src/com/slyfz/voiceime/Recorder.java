@@ -18,7 +18,7 @@ public class Recorder {
     private Thread thread;
     private final List<short[]> chunks = new ArrayList<>();
     private LevelListener listener;
-    public int audioSource = MediaRecorder.AudioSource.MIC;
+    public int audioSource = MediaRecorder.AudioSource.MIC; // MIC 主用，VOICE_RECOGNITION 备用
     // diagnostics of last recording (raw, before gain)
     public int lastPeak;
     public double lastRms;
@@ -136,8 +136,8 @@ public class Recorder {
 
     public String diagString() {
         return String.format(java.util.Locale.US,
-            "source=%d 时长=%.2fs 峰值=%d(%.4f) RMS=%.5f 非零=%.1f%% %s",
-            audioSource, lastDurationSec, lastPeak, lastPeak / 32768.0,
+            "时长=%.2fs 峰值=%d(%.4f) RMS=%.5f 非零=%.1f%% %s",
+            lastDurationSec, lastPeak, lastPeak / 32768.0,
             lastRms, lastNonzeroPct, lastError);
     }
 

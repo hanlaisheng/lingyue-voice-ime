@@ -25,12 +25,6 @@ import java.io.InputStream;
 public class MainActivity extends Activity {
     private TextView status;
     private Button sourceBtn;
-    private static final int[] SOURCES = {
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.CAMCORDER,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION
-    };
 
     private boolean dark;
     private int cText, cMuted, cCard;
@@ -104,21 +98,22 @@ public class MainActivity extends Activity {
                     Manifest.permission.POST_NOTIFICATIONS}, 1)));
         root.addView(btn("下拉栏「切换输入法」磁贴", v -> addTile()));
         SwitchNotifier.post(this);
+        new Transcriber(this).cleanupDuplicates();
         sourceBtn = btn("", v -> cycleSource());
         root.addView(sourceBtn);
         root.addView(btn("诊断录音 4 秒", v -> diagRecord()));
         root.addView(btn("自测转写引擎", v -> selfTest()));
         root.addView(btn("检查更新（当前 " + Updater.localVersionName(this) + "）",
                 v -> Updater.check(this, true, msg -> { if (!msg.isEmpty()) status.setText(msg); })));
-        // 赞助（自愿，不构成购买）
+        // 请喝咖啡
         TextView sponsorTitle = new TextView(this);
-        sponsorTitle.setText("☕ 赞助作者");
+        sponsorTitle.setText("☕ 请作者喝杯咖啡");
         sponsorTitle.setTextSize(18); sponsorTitle.setTextColor(cText);
         sponsorTitle.getPaint().setFakeBoldText(true);
         sponsorTitle.setPadding(0, dp(20), 0, dp(4));
         root.addView(sponsorTitle);
         TextView sponsorText = new TextView(this);
-        sponsorText.setText("灵月语音输入法免费使用。如果它帮到了你，欢迎用支付宝请作者喝杯咖啡。赞助自愿，不构成购买。");
+        sponsorText.setText("输入法免费，随便用。用着顺手的话，扫下面请我喝杯咖啡就行。");
         sponsorText.setTextSize(14); sponsorText.setTextColor(cMuted);
         root.addView(sponsorText);
         try (InputStream in = getAssets().open("alipay_sponsor.jpg")) {
@@ -169,17 +164,16 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); refresh(); }
     private void refresh() {
         boolean perm = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-        int src = VoiceImeService.sourceFromPrefs(this);
-        sourceBtn.setText("录音源：" + VoiceImeService.sourceName(src) + "（点按切换）");
+        sourceBtn.setText("录音源：" + VoiceImeService.sourceName(VoiceImeService.sourceFromPrefs(this)) + "（点按切换主/备）");
         status.setText("录音权限：" + (perm ? "已授权 ✓" : "未授权") +
             "　模型：" + (new Transcriber(this).modelsReady() ? "就绪 ✓" : "首次转写时自动准备") +
             "\n用法：按住蓝色话筒说话上字，或切拼音打字。完全离线，不记录输入内容。");
     }
     private void cycleSource() {
         int cur = VoiceImeService.sourceFromPrefs(this);
-        int idx = 0;
-        for (int i = 0; i < SOURCES.length; i++) if (SOURCES[i] == cur) idx = i;
-        int next = SOURCES[(idx + 1) % SOURCES.length];
+        int next = cur == MediaRecorder.AudioSource.MIC
+                ? MediaRecorder.AudioSource.VOICE_RECOGNITION
+                : MediaRecorder.AudioSource.MIC;
         getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("source", next).apply();
         refresh();
     }

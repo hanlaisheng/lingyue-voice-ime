@@ -43,21 +43,20 @@ public class VoiceImeService extends InputMethodService {
     private boolean dark, caps, previewMode;
     private String composing = "";
     private String pendingVoice = null;
+    private String lastPicked = null;
     private ClipboardManager clipboard;
 
     // 主题色
     private int cBg1, cBg2, cKey, cKeyText, cAccent, cAccent2, cMuted, cTabOn;
 
     public static int sourceFromPrefs(android.content.Context ctx) {
-        return ctx.getSharedPreferences("cfg", MODE_PRIVATE)
+        int s = ctx.getSharedPreferences("cfg", MODE_PRIVATE)
                 .getInt("source", MediaRecorder.AudioSource.MIC);
+        return s == MediaRecorder.AudioSource.VOICE_RECOGNITION
+                ? s : MediaRecorder.AudioSource.MIC;
     }
     public static String sourceName(int s) {
-        if (s == MediaRecorder.AudioSource.MIC) return "MIC";
-        if (s == MediaRecorder.AudioSource.VOICE_RECOGNITION) return "VOICE_RECOGNITION";
-        if (s == MediaRecorder.AudioSource.CAMCORDER) return "CAMCORDER";
-        if (s == MediaRecorder.AudioSource.VOICE_COMMUNICATION) return "VOICE_COMMUNICATION";
-        return "source" + s;
+        return s == MediaRecorder.AudioSource.VOICE_RECOGNITION ? "备用" : "主用 MIC";
     }
 
     private int dp(int v) {
@@ -95,6 +94,7 @@ public class VoiceImeService extends InputMethodService {
 
     @Override public void onCreate() {
         super.onCreate();
+        new Transcriber(this).cleanupDuplicates();
         SwitchNotifier.post(this);
         pinyin.loadAsync(this);
         clipboard = getSystemService(ClipboardManager.class);
@@ -320,7 +320,7 @@ public class VoiceImeService extends InputMethodService {
         bottom.addView(enter, weight(1.6f));
         content.addView(bottom);
         if (zh) status.setText(pinyin.ready()
-                ? "拼音输入，空格选词，长按空格语音" : "词库加载中…");
+                ? "拼音整句连打，空格选词，长按空格语音" : "词库加载中…");
         else status.setText("英文输入，长按空格语音");
     }
 
@@ -441,26 +441,49 @@ public class VoiceImeService extends InputMethodService {
             candBar.addView(cancel, new LinearLayout.LayoutParams(dp(64), -1));
             return;
         }
-        if (mode == Mode.PINYIN && !composing.isEmpty()) {
+        if (mode == Mode.PINYIN) {
+            pinyin.fuzzy = getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("fuzzy", false);
             candBar.setVisibility(View.VISIBLE);
             HorizontalScrollView hsv = new HorizontalScrollView(this);
             hsv.setHorizontalScrollBarEnabled(false);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            TextView py = new TextView(this);
-            py.setText(composing);
-            py.setTextSize(15); py.setTextColor(cAccent);
-            py.setGravity(Gravity.CENTER_VERTICAL);
-            py.setPadding(dp(8), 0, dp(8), 0);
-            row.addView(py);
-            for (String cand : pinyin.candidates(composing)) {
-                Button b = keyBtn(cand);
-                b.setTextSize(17);
-                b.setPadding(dp(12), 0, dp(12), 0);
-                b.setOnClickListener(v -> pickCandidate(cand));
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -1);
-                p.setMargins(dp(2), dp(2), dp(2), dp(2));
-                row.addView(b, p);
+            Button fz = keyBtn(pinyin.fuzzy ? "模糊音·开" : "模糊音·关");
+            fz.setTextSize(13); fz.setPadding(dp(8), 0, dp(8), 0);
+            fz.setOnClickListener(v -> {
+                getSharedPreferences("cfg", MODE_PRIVATE).edit()
+                        .putBoolean("fuzzy", !pinyin.fuzzy).apply();
+                updateCandBar();
+            });
+            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, -1);
+            fp.setMargins(dp(2), dp(2), dp(2), dp(2));
+            row.addView(fz, fp);
+            if (!composing.isEmpty()) {
+                TextView py = new TextView(this);
+                py.setText(composing);
+                py.setTextSize(15); py.setTextColor(cAccent);
+                py.setGravity(Gravity.CENTER_VERTICAL);
+                py.setPadding(dp(8), 0, dp(8), 0);
+                row.addView(py);
+                for (PinyinEngine.Item cand : pinyin.candidateItems(composing)) {
+                    Button b = keyBtn(cand.text);
+                    b.setTextSize(17);
+                    b.setPadding(dp(12), 0, dp(12), 0);
+                    b.setOnClickListener(v -> pickCandidate(cand));
+                    LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -1);
+                    bp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                    row.addView(b, bp);
+                }
+            } else {
+                for (String cand : pinyin.associations(lastPicked)) {
+                    Button b = keyBtn(cand);
+                    b.setTextSize(17);
+                    b.setPadding(dp(12), 0, dp(12), 0);
+                    b.setOnClickListener(v -> { lastPicked = cand; commitOrPending(cand); updateCandBar(); });
+                    LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -1);
+                    bp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                    row.addView(b, bp);
+                }
             }
             hsv.addView(row);
             candBar.addView(hsv, new LinearLayout.LayoutParams(-1, -1));
@@ -475,15 +498,23 @@ public class VoiceImeService extends InputMethodService {
         if (ic != null && pendingVoice == null) ic.setComposingText(composing, 1);
         updateCandBar();
     }
-    private void pickCandidate(String cand) {
-        composing = "";
-        // commitText 直接替换 composing 区域的拼音，不能先 finishComposingText（会保留拼音）
-        commitOrPending(cand);
+    private void pickCandidate(PinyinEngine.Item cand) {
+        String rest = cand.consume >= composing.length() ? ""
+                : composing.substring(cand.consume);
+        composing = rest;
+        lastPicked = cand.text;
+        InputConnection ic = getCurrentInputConnection();
+        if (rest.isEmpty()) {
+            commitOrPending(cand.text);
+        } else if (ic != null && pendingVoice == null) {
+            ic.commitText(cand.text, 1);
+            ic.setComposingText(rest, 1);
+        }
         updateCandBar();
     }
     private void spaceKey() {
         if (mode == Mode.PINYIN && !composing.isEmpty()) {
-            List<String> cands = pinyin.candidates(composing);
+            List<PinyinEngine.Item> cands = pinyin.candidateItems(composing);
             if (!cands.isEmpty()) { pickCandidate(cands.get(0)); return; }
             composing = "";
             InputConnection ic = getCurrentInputConnection();

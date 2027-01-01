@@ -29,7 +29,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 灵月语音输入法 0.5.0：蓝色二次元主题，语音优先 + 拼音/英文/符号/表情/剪贴板。 */
+/** 灵月语音输入法 0.5.2：简单美观。顶部只有状态行与候选栏，切换都在底行，无冗余按钮。 */
 public class VoiceImeService extends InputMethodService {
     enum Mode { VOICE, PINYIN, EN, SYMBOL, EMOJI, CLIP, NUM }
     private Mode mode = Mode.VOICE;
@@ -37,14 +37,14 @@ public class VoiceImeService extends InputMethodService {
     private final Runnable[] delRepeat = new Runnable[1];
     private boolean candExpanded;
     private TextView status;
-    private Button mic, enterBtn, previewToggle;
-    private LinearLayout content, candBar, tabBar, opsBar;
+    private Button mic;
+    private LinearLayout content, candBar;
     private final Recorder recorder = new Recorder();
     private final PinyinEngine pinyin = new PinyinEngine();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean busy;
     private EditorInfo editorInfo;
-    private boolean dark, caps, previewMode;
+    private boolean dark, caps;
     private String composing = "";
     private String pendingVoice = null;
     private String lastPicked = null;
@@ -103,7 +103,6 @@ public class VoiceImeService extends InputMethodService {
         pinyin.loadAsync(this);
         clipboard = getSystemService(ClipboardManager.class);
         cleanupData();
-        previewMode = getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("preview", false);
     }
     @Override public boolean onEvaluateFullscreenMode() { return false; }
 
@@ -123,31 +122,13 @@ public class VoiceImeService extends InputMethodService {
         if (avId != 0) avatar.setImageResource(avId);
         head.addView(avatar, new LinearLayout.LayoutParams(dp(30), dp(30)));
         status = new TextView(this);
-        status.setText("灵月语音 · 按住话筒说话");
+        status.setText("按住话筒说话");
         status.setTextSize(13.5f);
         status.setTextColor(cMuted);
         status.setPadding(dp(8), 0, 0, 0);
         status.setSingleLine(true);
         head.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(head);
-
-        // 模式标签栏
-        tabBar = new LinearLayout(this);
-        tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        String[][] tabs = {{"🎤语音","VOICE"},{"拼","PINYIN"},{"EN","EN"},
-                {"符号","SYMBOL"},{"😊","EMOJI"},{"剪贴","CLIP"}};
-        for (String[] t : tabs) {
-            Mode m = Mode.valueOf(t[1]);
-            Button b = new Button(this);
-            b.setText(t[0]); b.setTextSize(13); b.setAllCaps(false);
-            b.setPadding(0, 0, 0, 0);
-            b.setTag(m);
-            b.setOnClickListener(v -> setMode(m));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(32), 1);
-            p.setMargins(dp(2), dp(4), dp(2), dp(2));
-            tabBar.addView(b, p);
-        }
-        root.addView(tabBar);
 
         // 候选/预览栏
         candBar = new LinearLayout(this);
@@ -158,25 +139,6 @@ public class VoiceImeService extends InputMethodService {
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         root.addView(content);
-
-        // 底栏
-        LinearLayout ops = new LinearLayout(this);
-        opsBar = ops;
-        ops.setOrientation(LinearLayout.HORIZONTAL);
-        Button switchBtn = opBtn("🌐", v -> {
-            InputMethodManager imm = getSystemService(InputMethodManager.class);
-            if (imm != null) imm.showInputMethodPicker();
-        });
-        switchBtn.setOnLongClickListener(v -> { switchToNextInputMethod(false); return true; });
-        ops.addView(switchBtn, weight(1));
-        Button space = opBtn("空格", v -> spaceKey());
-        ops.addView(space, weight(3));
-        ops.addView(makeDeleteBtn(), weight(1.4f));
-        enterBtn = opBtn("回车", v -> enter());
-        enterBtn.setBackground(gradient(cAccent, cAccent2, 12));
-        enterBtn.setTextColor(Color.WHITE);
-        ops.addView(enterBtn, weight(1.6f));
-        root.addView(ops);
 
         recorder.setListener((rms, peak) -> ui.post(() -> {
             int bars = (int) Math.min(12, rms * 300);
@@ -203,15 +165,8 @@ public class VoiceImeService extends InputMethodService {
             prevTextMode = mode;
         mode = m;
         if (content == null) return;
-        for (int i = 0; i < tabBar.getChildCount(); i++) {
-            Button b = (Button) tabBar.getChildAt(i);
-            boolean on = b.getTag() == m;
-            b.setBackground(on ? gradient(cAccent, cAccent2, 18) : round(cKey, 18));
-            b.setTextColor(on ? Color.WHITE : cKeyText);
-        }
         content.removeAllViews();
         mic = null;
-        if (opsBar != null) opsBar.setVisibility(View.GONE);
         switch (m) {
             case VOICE: buildVoice(); break;
             case PINYIN: buildPinyin(); break;
@@ -227,6 +182,16 @@ public class VoiceImeService extends InputMethodService {
                     : prevTextMode == Mode.EN ? "英文" : "拼音"));
             bk.setOnClickListener(v -> setMode(prevTextMode));
             back.addView(bk, weight(2));
+            if (m != Mode.EMOJI) {
+                Button em = keyBtn("😊");
+                em.setOnClickListener(v -> setMode(Mode.EMOJI));
+                back.addView(em, weight(1));
+            }
+            if (m != Mode.CLIP) {
+                Button cl = keyBtn("📋");
+                cl.setOnClickListener(v -> setMode(Mode.CLIP));
+                back.addView(cl, weight(1));
+            }
             Button del2 = makeDeleteBtn();
             back.addView(del2, weight(1));
             Button ent = keyBtn(enterLabel());
@@ -262,38 +227,23 @@ public class VoiceImeService extends InputMethodService {
                     || e.getAction() == MotionEvent.ACTION_CANCEL) stopRec();
             return true;
         });
+        // 一行底栏：切拼音 / 常用标点 / 退格 / 确认。预览编辑默认开，不设按钮。
         LinearLayout row = new LinearLayout(this);
-        previewToggle = keyBtn(previewMode ? "预览编辑：开" : "预览编辑：关");
-        previewToggle.setTextSize(13);
-        previewToggle.setOnClickListener(v -> {
-            previewMode = !previewMode;
-            getSharedPreferences("cfg", MODE_PRIVATE).edit()
-                    .putBoolean("preview", previewMode).apply();
-            previewToggle.setText(previewMode ? "预览编辑：开" : "预览编辑：关");
-            status.setText(previewMode ? "转写后先预览，可改再上字" : "转写后直接上字");
-        });
-        row.addView(previewToggle, weight(2));
-        for (String p : new String[]{"，","。","？","！","、"}) {
+        Button toPy = keyBtn("拼");
+        toPy.setOnClickListener(v -> setMode(Mode.PINYIN));
+        row.addView(toPy, weight(1.2f));
+        for (String p : new String[]{"，","。","？","！"}) {
             Button b = keyBtn(p);
             b.setOnClickListener(v -> commitOrPending(p));
             row.addView(b, weight(1));
         }
-        content.addView(row);
-        LinearLayout quick = new LinearLayout(this);
-        Button toPy = keyBtn("拼 拼音键盘");
-        toPy.setOnClickListener(v -> setMode(Mode.PINYIN));
-        quick.addView(toPy, weight(2));
-        Button toEn = keyBtn("EN 英文");
-        toEn.setOnClickListener(v -> setMode(Mode.EN));
-        quick.addView(toEn, weight(1.4f));
-        quick.addView(makeDeleteBtn(), weight(1));
+        row.addView(makeDeleteBtn(), weight(1.2f));
         Button vent = keyBtn(enterLabel());
         vent.setBackground(gradient(cAccent, cAccent2, 12));
         vent.setTextColor(Color.WHITE);
         vent.setOnClickListener(v -> enter());
-        quick.addView(vent, weight(1.4f));
-        content.addView(quick);
-        content.addView(charRow("1234567890"));
+        row.addView(vent, weight(1.6f));
+        content.addView(row);
     }
 
     /** 标准布局：QWERTY 三行（第二行缩进，第三行左⇧右⌫）+ 底行 符/123/，/空格🎤/中英/回车。 */
@@ -439,8 +389,8 @@ public class VoiceImeService extends InputMethodService {
         bottom.addView(enter, weight(1.6f));
         content.addView(bottom);
         if (zh) status.setText(pinyin.ready()
-                ? "拼音整句连打，空格选词，长按空格语音" : "词库加载中…");
-        else status.setText("英文输入，长按空格语音");
+                ? "整句连打，空格选词" : "词库加载中…");
+        else status.setText("英文输入");
     }
 
     private static final String[] NUMS = {
@@ -567,22 +517,11 @@ public class VoiceImeService extends InputMethodService {
             return;
         }
         if (mode == Mode.PINYIN) {
-            pinyin.fuzzy = getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("fuzzy", false);
             candBar.setVisibility(View.VISIBLE);
             HorizontalScrollView hsv = new HorizontalScrollView(this);
             hsv.setHorizontalScrollBarEnabled(false);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            Button fz = keyBtn(pinyin.fuzzy ? "模糊音·开" : "模糊音·关");
-            fz.setTextSize(13); fz.setPadding(dp(8), 0, dp(8), 0);
-            fz.setOnClickListener(v -> {
-                getSharedPreferences("cfg", MODE_PRIVATE).edit()
-                        .putBoolean("fuzzy", !pinyin.fuzzy).apply();
-                updateCandBar();
-            });
-            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, -1);
-            fp.setMargins(dp(2), dp(2), dp(2), dp(2));
-            row.addView(fz, fp);
             if (!composing.isEmpty()) {
                 TextView py = new TextView(this);
                 py.setText(PinyinEngine.displaySplit(composing));
@@ -752,11 +691,10 @@ public class VoiceImeService extends InputMethodService {
         }
     }
     private void adaptToEditor() {
-        if (enterBtn != null) enterBtn.setText(enterLabel());
         if (status == null) return;
         if (isPassword()) status.setText("密码框：请打字输入");
         else if (mode == Mode.VOICE)
-            status.setText(isNumeric() ? "数字框：可语音说数字" : "灵月语音 · 按住话筒说话");
+            status.setText(isNumeric() ? "数字框：可语音说数字" : "按住话筒说话");
     }
 
     private void commit(String s) {
@@ -897,13 +835,11 @@ public class VoiceImeService extends InputMethodService {
                         status.setText(recorder.lastPeak < 200
                                 ? "没录到声音（峰值" + recorder.lastPeak + "），检查麦克风/权限"
                                 : "没听清（峰值" + recorder.lastPeak + "），靠近一点再试");
-                    } else if (previewMode) {
+                    } else {
+                        // 预览编辑默认开：先预览，可改再上字
                         pendingVoice = (pendingVoice == null ? "" : pendingVoice) + text;
                         updateCandBar();
                         status.setText("预览中：可打字修改，点上字确认");
-                    } else {
-                        commit(text);
-                        status.setText("已上字 ✓");
                     }
                     busy = false;
                 });

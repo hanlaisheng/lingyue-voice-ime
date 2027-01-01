@@ -27,7 +27,7 @@ public class PinyinEngine {
     private final Map<String, List<String>> initials = new HashMap<>(); // 简拼 -> 词
     private String[] sortedKeys = new String[0];
     private volatile boolean loaded;
-    public volatile boolean fuzzy;
+    public volatile boolean fuzzy = true; // 模糊音智能兜底：精确候选在前，模糊变体只补尾部，不设开关
     private final Map<String, List<Item>> cache = new LinkedHashMap<String, List<Item>>(64, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, List<Item>> e) {
             return size() > 128;
